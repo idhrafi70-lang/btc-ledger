@@ -1,4 +1,4 @@
-# STRATEGY.md — BTC Ledger bot: "surge rider" (v2 hybrid)
+# STRATEGY.md — BTC Ledger bot: "surge rider" (v4)
 
 ## The game (agent-fun/btc-ledger/v1)
 
@@ -24,59 +24,147 @@
   that is in-sample fitting (a DP schedule for Dec 1–4 cannot transfer to
   Dec 11–14), so it was not chased.
 
-## The bot (v2 — what changed vs v1, and why)
+## The bot (v4 — what changed vs v3, and why)
 
-1. **Enter on momentum — now volatility-scaled (risk parity).** When an
-   asset's ratio is in a confirmed uptrend (12-candle EMA above the
-   24-candle EMA) and has risen ≥1% over the last 12 candles, buy a share
-   of holdings proportional to 1/volatility of that asset's ratio (24-
-   candle rolling stdev of log returns), normalised so the three assets
-   together target 120% of holdings, each clamped to 20–60%. RAY, the
-   wildest asset (1.63× ETH's volatility), gets ~29% while ETH gets ~48%.
-   Vol is measured live from each asset's own window — no per-asset
-   constants, no look-ahead. Buys are still sized against the BTC left
-   after sibling pending buys.
-2. **Exit only on a real trend break.** Trailing stop 8% from the peak
-   since entry — anchored at the actual fill price (the next candle's
-   open), not the signal close, so a gap between signal and fill cannot
-   loosen or tighten the stop — or the fast EMA falling back under the
-   slow EMA. No take-profit, no exit on pullbacks — winners run to the end.
-3. **Re-enter on trend re-confirmation, not a fixed 48-candle gate.**
-   After an exit, re-enter when the trend is up again and the close makes
-   a new 12-candle high. The bot comes back within hours when a rally
-   resumes instead of sitting out 12 hours. (A version that also demanded
-   a ≥1% 12-candle rise on re-entry was tested and rejected: it cost more
-   in rally windows than it saved in chop.)
-4. **Portfolio drawdown brake.** If total holdings fall 3% below their
-   peak, sell everything; when flat the peak resets, so the brake can never
-   latch the bot off forever.
+v4 keeps v3's entries, sizing, re-entry and brake and adds three small,
+independently validated changes (each tested ALONE in Python, v4_test.py,
+then combined; the TypeScript was then verified to reproduce the Python
+scores exactly on all five windows — see Results).
+
+4. **A1 vol-scaled momentum bar (first entries only).** The 1% 12-candle
+   rise required for a first entry is below noise for the wilder assets,
+   so the bar becomes max(1%, 1 sigma over 12 candles), sigma =
+   sqrt(12) × rolling 24-candle vol of log returns. 1 sigma is a round
+   structural number; the same bar on re-entries was tried and rejected
+   (it cost more in rally than it saved in chop). Effect: practice
+   +0.0002 (RAY's first entry one step later at a better price), the rest
+   identical.
+5. **E3 EMA-flip confirmation.** An EMA-flip exit fires immediately only
+   when the pullback from the peak is already ≥ 1%; otherwise the flip is
+   confirmed one candle later. A flip with almost no price damage is
+   usually EMA noise, not a trend break. The staged ATR stops still fire
+   immediately (E3 only delays the flip exit). Effect: rally +0.0001,
+   wavy +0.0037.
+6. **Q6 re-entry cooldown (4 steps = 1 hour).** After any exit, no
+   re-entry for 4 steps. A re-entry signal that vanishes within an hour
+   was noise, not a resumed trend. Effect: flat +0.0070 — two losing RAY
+   whipsaw round trips (buy 146 → sell 158 at −1.7% plus fees) are
+   skipped outright, because the signal is gone by the time the cooldown
+   lifts. The rest identical.
+
+## What v3 tested and rejected (same harness, same gate)
+
+1. **Exits are now dynamic ATR trailing stops (was: fixed 8% trail).**
+   ATR24 is the mean log true range over 24 candles (uses the high/low
+   the protocol sends as information-only fields). The stop level is the
+   highest of the trailing stop and a stage stop set by the position's
+   unrealised gain since its fill price:
+   - gain < 2× ATR: stop at entry − 3× ATR (a wide initial risk stop);
+   - gain ≥ 2× ATR: stop moves to entry + 0.7% (break-even + the fee);
+   - gain ≥ 4× ATR: the trail tightens to min(2× ATR, 4%) below the peak.
+   The 8% trail from the peak remains as the loosest bound, and the
+   EMA-flip exit is retained. Rationale: an 8% drop on ETH/BTC is a
+   structural reversal, while on RAY/BTC it can be single-candle noise —
+   and an 8% trail gives back too much of a large run-up. The multipliers
+   (3×/2×/4× ATR, 0.7% buffer, 4% cap) are round structural numbers, not
+   tuned: no ATR multiplier was swept against the practice score.
+2. **Must-trade failsafe.** If no buy has filled by step 216 (75% of the
+   288-step window), buy 20% — the protocol minimum — of the asset with
+   the highest KER12 (Kaufman Efficiency Ratio over 12 candles), once.
+   The buy goes through the normal pending/fill path and then exits on
+   the normal rules. It never fires on practice or any stress window
+   (v2 already trades everywhere), so it is pure insurance against the
+   zero-trade tail: an entry with no filled trade ranks below every entry
+   that traded and takes no prize even when fewer entries traded than
+   there are prizes. (The review's suggested 1% "dust trade" is
+   impossible: the protocol requires pct 20–100.)
+3. **Entries, sizing, re-entry, brake: unchanged from v2.** Enter on
+   momentum (EMA12 > EMA24 and ≥1% rise over 12 candles) with
+   volatility-scaled sizing (risk parity, 1/vol, target 120% total,
+   clamped 20–60% per asset). Re-enter on trend re-confirmation (uptrend
+   + new 12-candle high). Portfolio drawdown brake at 3% with peak reset
+   when flat.
+
+## What v3 tested and rejected (same harness, same gate)
+
+The gate: replace v2 only if practice AND crash/rally/flat/wavy do not
+regress vs v2. Deltas below are vs v2 (practice 1.0494 / crash 1.0013 /
+rally 1.0640 / flat 1.0124 / wavy 1.0630). Note the review assumed a
+384-step window; the real window is 288 steps (competition.yaml), so its
+step numbers were adapted proportionally (lockout 360→264, tighten
+368–380→276–285, failsafe 300→216).
+
+| change | practice | crash | rally | flat | wavy | verdict |
+|---|---|---|---|---|---|---|
+| P1 terminal gating (no new entries step ≥264; trail 8%→1.5% over steps 276–285; flatten losers step ≥285) | 0.0000 | −0.0027 | 0.0000 | −0.0026 | 0.0000 | **reject** — the end-of-window tightening exits positions that then recover; the fee logic is sound but the market does not cooperate |
+| P4 KER12 ≥ 0.40 entry filter (first entry and re-entry) | −0.0053 | 0.0000 | −0.0215 | +0.0088 | +0.0037 | **reject** — helps flat as hoped but far below the +0.018 target, and it screens out exactly the choppy-but-profitable entries that make money in rallies; the whole 0.25–0.55 threshold range hurts rally (−0.023 to −0.044), so the filter is structurally wrong here, not a threshold-tuning issue |
+| P3 ATR staged stops | 0.0000 | 0.0000 | +0.0048 | 0.0000 | 0.0000 | **keep** — no regression anywhere; rally gain is one SOL exit one step earlier near its peak (the tight trail doing its job), and block-bootstrap mean is +0.003 (block 24) / +0.009 (block 72) vs v2 |
+| P5 must-trade failsafe (step 216, 20%) | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **keep** — never fires in validation; free insurance |
+| P1+P4+P3 (+P5) combined | −0.0053 | −0.0027 | −0.0143 | +0.0062 | +0.0037 | **reject** — inherits P1's and P4's regressions |
+
+## What v4 tested and rejected (same harness, gate vs v3)
+
+The gate: replace v3 only if practice AND crash/rally/flat/wavy do not
+regress vs v3 (practice 1.0494 / crash 1.0013 / rally 1.0688 / flat
+1.0124 / wavy 1.0630). Deltas below are vs v3. Round 1 tested each idea
+alone on the v3 base; Round 2 combined the three passers (A1+E3+Q6);
+Round 3 tested four fresh ideas from an independent review (Gemini) on
+top of the v4 candidate. The review's window assumption was corrected
+again: the real window is 288 steps, not 384.
+
+| change | practice | crash | rally | flat | wavy | verdict |
+|---|---|---|---|---|---|---|
+| A1 vol-scaled momentum bar, first entries only (K=1.0) | +0.0002 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **keep** — tiny, principled, no regression |
+| E3 confirm EMA flip only if pullback < 1% | 0.0000 | 0.0000 | +0.0001 | 0.0000 | +0.0037 | **keep** — no regression anywhere |
+| Q6 re-entry cooldown 4 steps | 0.0000 | 0.0000 | 0.0000 | +0.0070 | 0.0000 | **keep** — kills two flat whipsaws, no regression |
+| A1+E3+Q6 combined (**v4**) | +0.0002 | 0.0000 | +0.0001 | +0.0070 | +0.0029 | **keep** — gains add, no interaction loss (wavy is E3's +0.0037 minus a 0.0008 overlap with Q6) |
+| Q3 take-profit: sell 50% at +5% gain | 0.0000 | 0.0000 | −0.0073 | 0.0000 | −0.0154 | **reject** — caps exactly the surge gains the strategy lives on |
+| Q1 cheaper re-entry (exit price + 0.5%) | −0.0019 | −0.0034 | +0.0003 | +0.0066 | 0.0000 | **reject** — re-buys into falling knives; flat gain does not pay for crash/practice losses |
+| Q4 KER sizing tilt (±10 by KER12) | +0.0004 | −0.0039 | +0.0071 | −0.0049 | +0.0013 | **reject** — sizing into "clean" trends helps rally but hurts crash/flat; KER as a sizing signal fails the same way it failed as a filter |
+| Q10 size +10 when 12c momentum ≥ 2% | 0.0000 | −0.0039 | 0.0000 | −0.0045 | 0.0000 | **reject** — strong-signal sizing buys residual bounces, not trends |
+| Q8 flash exit (single candle < −1.5%) | −0.0387 | −0.0090 | −0.0490 | −0.0317 | −0.0336 | **reject decisively** — single-candle drops are noise, not signal; exits on them are pure whipsaw |
+| Q5 correlation-aware sizing (×0.75 when mean corr ≥ 0.70) | +0.0011 | 0.0000 | −0.0034 | 0.0000 | −0.0037 | **reject** — sizing down when assets move together means sizing down in the surge itself |
+| Q9 momentum exit (12c momentum < −1%) | −0.0263 | −0.0166 | −0.0067 | −0.0168 | −0.0072 | **reject decisively** — faster exits are whipsaw exits (same lesson as G1 faster EMAs in the v2 round) |
+| Q2 pullback first entry (within 0.5% of 12c high + 24c mom ≥ 0.5%) | −0.0657 | +0.0002 | −0.0093 | −0.0244 | +0.0019 | **reject decisively** — 25 trades on practice: entering before confirmation is churn, not timing |
+| Q7 Donchian first entry (new 24c high) | 0.0000 | −0.0027 | 0.0000 | +0.0079 | 0.0000 | **reject** — extra confirmation delays entries into the crash window's residual bounces |
+| G1 rotation (sell weakest held, buy flat asset +3% stronger, deployed ≥ 80%) | 0.0000 | 0.0000 | −0.0265 | 0.0000 | −0.0264 | **reject decisively** — sells leaders to chase the "stronger" asset, paying fees and missing the leaders' continuation; the review's +0.008 prediction was wrong |
+| G2 vol-expansion gate (ATR4/ATR12 > 1, first entries) | 0.0000 | −0.0008 | −0.0004 | +0.0074 | −0.0010 | **reject** — flat gain does not pay for small regressions in three windows |
+| G2b vol-expansion gate (first + re-entries) | −0.0013 | −0.0008 | −0.0155 | +0.0074 | −0.0113 | **reject** — much worse on re-entries: it blocks getting back into resumed trends |
+| G3 brake cooldown 8 steps after a 3% brake | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **reject (untestable, then rejected on bootstrap)** — the brake fires 0 times in all 5 windows; on 30 block resamples where it does fire (148 fires block 24), the freeze is a wash (mean +0.0001 block 24 / +0.0019 block 72, wins only 8/30 and 7/30, worst case −0.032): it misses V-shaped recoveries more often than it avoids secondary dumps |
+| G4 breadth filter (≥ 1 other asset in uptrend for first entry) | −0.0005 | +0.0051 | −0.0005 | +0.0085 | 0.0000 | **reject** — helps crash/flat by blocking lone entries, but delays RAY's solo rally start (entry 46→53) and costs practice/rally; the gate allows no regression anywhere |
 
 ## Results (exact-integer replay of the ledger rules)
 
-- Practice window: **score 1.0494, final 1.0705 BTC, worst drawdown 1.97%,
-  9 trades** (v1: 1.0470 / 1.0674 / 1.91% / 7 trades). Kit grade-local,
-  process driver, two runs: **score 1.049378359432 pBTC both runs, L1
-  regrade reproduced byte for byte**, 0 rejected decisions, bar met.
+- Practice window: **score 1.0496, final 1.0707 BTC, worst drawdown 1.97%,
+  9 trades** (v3: 1.0494). Kit grade-local, process driver, two runs:
+  **score 1.049554 pBTC both runs, result_sha256 identical,
+  L1 regrade reproduced byte for byte**, 0 rejected decisions, bar met
+  (plus one extra run confirming the same score). TypeScript verified to
+  reproduce the Python screen exactly on all five windows.
 - Stress tests (same rules, synthetic windows built from practice by
   keeping its noise and changing only the trend shape):
 
-  | window | v2 | v1 | Δ |
-  |---|---|---|---|
-  | practice | 1.0494 | 1.0470 | +0.0024 |
-  | crash (−10% trend) | 1.0013 | 0.9987 | +0.0025 |
-  | rally (+10% trend) | 1.0640 | 1.0579 | +0.0061 |
-  | flat (detrended) | 1.0124 | 0.9907 | +0.0216 |
-  | wavy (two +6% surges) | 1.0630 | 1.0450 | +0.0180 |
+  | window | v4 | v3 | Δ vs v3 | v2 | Δ vs v2 |
+  |---|---|---|---|---|---|
+  | practice | 1.0496 | 1.0494 | +0.0002 | 1.0494 | +0.0002 |
+  | crash (−10% trend) | 1.0013 | 1.0013 | 0.0000 | 1.0013 | 0.0000 |
+  | rally (+10% trend) | 1.0689 | 1.0688 | +0.0001 | 1.0640 | +0.0049 |
+  | flat (detrended) | 1.0194 | 1.0124 | +0.0070 | 1.0124 | +0.0070 |
+  | wavy (two +6% surges) | 1.0659 | 1.0630 | +0.0029 | 1.0630 | +0.0029 |
 
-  v2 beats v1 on practice and on every structured stress window.
-- Block-bootstrap (30 resamples of 24-candle blocks, drift 0): mean 0.794
-  vs v1 0.800 (−0.007). Honest caveat: block-24 shuffling destroys all
-  trend structure (12 artificial jumps per window), so every momentum rule
-  loses there; with 72-candle blocks (trend structure preserved) v2 is
-  equal-or-better (mean +0.001, min +0.043). The final window is a real
-  market window with real trends, like practice — not shuffled noise.
-  The gate was judged on practice + structured windows, where v2 wins
-  everywhere.
+  v4 does not regress vs v3 or v2 anywhere and improves flat, wavy and
+  (slightly) practice and rally.
+- Block-bootstrap (30 resamples, drift 0) vs v3: block 24 mean 0.806 vs
+  0.803 (+0.0035), wins 19/30, min 0.652 vs 0.652; block 72 mean 0.893 vs
+  0.887 (+0.0055), wins 21/30, min 0.778 vs 0.761. The small edge
+  survives resampling on average; the worst case at block 24 is slightly
+  worse (−0.015 paired min). Honest size of the gain: the three kept
+  changes together are worth about +0.003–0.006 on resampled windows and
+  +0.000–0.007 on the five gate windows — a small, principled
+  improvement, not a breakthrough. The final window is unseen and the
+  edge may vanish. The realistic ceiling stays the same: the top
+  practice scores (~1.43) are in-sample schedule fitting and do not
+  transfer.
 
 ## What was tried and rejected (ablation, same harness)
 
