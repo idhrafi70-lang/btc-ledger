@@ -1,4 +1,4 @@
-# STRATEGY.md — BTC Ledger bot: "surge rider"
+# STRATEGY.md — BTC Ledger bot: "surge rider" (v2 hybrid)
 
 ## The game (agent-fun/btc-ledger/v1)
 
@@ -24,33 +24,85 @@
   that is in-sample fitting (a DP schedule for Dec 1–4 cannot transfer to
   Dec 11–14), so it was not chased.
 
-## The bot
+## The bot (v2 — what changed vs v1, and why)
 
-1. **Enter on momentum.** When an asset's ratio is in a confirmed uptrend
-   (12-candle EMA above the 24-candle EMA) and has risen ≥1% over the last
-   12 candles, buy 40% of total holdings. Buys are sized against the BTC
-   left after sibling pending buys, so the three assets share the balance.
+1. **Enter on momentum — now volatility-scaled (risk parity).** When an
+   asset's ratio is in a confirmed uptrend (12-candle EMA above the
+   24-candle EMA) and has risen ≥1% over the last 12 candles, buy a share
+   of holdings proportional to 1/volatility of that asset's ratio (24-
+   candle rolling stdev of log returns), normalised so the three assets
+   together target 120% of holdings, each clamped to 20–60%. RAY, the
+   wildest asset (1.63× ETH's volatility), gets ~29% while ETH gets ~48%.
+   Vol is measured live from each asset's own window — no per-asset
+   constants, no look-ahead. Buys are still sized against the BTC left
+   after sibling pending buys.
 2. **Exit only on a real trend break.** Trailing stop 8% from the peak
    since entry — anchored at the actual fill price (the next candle's
    open), not the signal close, so a gap between signal and fill cannot
    loosen or tighten the stop — or the fast EMA falling back under the
    slow EMA. No take-profit, no exit on pullbacks — winners run to the end.
-3. **Re-enter after an exit only on a range breakout** (close above the max
-   close of the last 48 candles) in an uptrend.
+3. **Re-enter on trend re-confirmation, not a fixed 48-candle gate.**
+   After an exit, re-enter when the trend is up again and the close makes
+   a new 12-candle high. The bot comes back within hours when a rally
+   resumes instead of sitting out 12 hours. (A version that also demanded
+   a ≥1% 12-candle rise on re-entry was tested and rejected: it cost more
+   in rally windows than it saved in chop.)
 4. **Portfolio drawdown brake.** If total holdings fall 3% below their
    peak, sell everything; when flat the peak resets, so the brake can never
    latch the bot off forever.
 
 ## Results (exact-integer replay of the ledger rules)
 
-- Practice window: **score 1.0470, final 1.0674 BTC, worst drawdown 1.91%,
-  7 trades** (two small RAY swings, then all three assets bought into the
-  final surge and held to the end).
-- Stress tests (same rules, synthetic windows): crash window 0.956 vs
-  0.890 for buy-and-hold; rally window 1.212 vs 1.216; flat window 0.995
-  vs 0.998. Near buy-and-hold upside, much better downside.
-- Block-bootstrap over the practice returns (30 resamples, drift 0/+/-):
-  mean 0.99–1.06, always the best worst-case of the candidates tried.
+- Practice window: **score 1.0494, final 1.0705 BTC, worst drawdown 1.97%,
+  9 trades** (v1: 1.0470 / 1.0674 / 1.91% / 7 trades). Kit grade-local,
+  process driver, two runs: **score 1.049378359432 pBTC both runs, L1
+  regrade reproduced byte for byte**, 0 rejected decisions, bar met.
+- Stress tests (same rules, synthetic windows built from practice by
+  keeping its noise and changing only the trend shape):
+
+  | window | v2 | v1 | Δ |
+  |---|---|---|---|
+  | practice | 1.0494 | 1.0470 | +0.0024 |
+  | crash (−10% trend) | 1.0013 | 0.9987 | +0.0025 |
+  | rally (+10% trend) | 1.0640 | 1.0579 | +0.0061 |
+  | flat (detrended) | 1.0124 | 0.9907 | +0.0216 |
+  | wavy (two +6% surges) | 1.0630 | 1.0450 | +0.0180 |
+
+  v2 beats v1 on practice and on every structured stress window.
+- Block-bootstrap (30 resamples of 24-candle blocks, drift 0): mean 0.794
+  vs v1 0.800 (−0.007). Honest caveat: block-24 shuffling destroys all
+  trend structure (12 artificial jumps per window), so every momentum rule
+  loses there; with 72-candle blocks (trend structure preserved) v2 is
+  equal-or-better (mean +0.001, min +0.043). The final window is a real
+  market window with real trends, like practice — not shuffled noise.
+  The gate was judged on practice + structured windows, where v2 wins
+  everywhere.
+
+## What was tried and rejected (ablation, same harness)
+
+Each component was tested alone against v1 before combining:
+
+| change | practice | crash | rally | flat | wavy | verdict |
+|---|---|---|---|---|---|---|
+| vol sizing only | +0.0013 | +0.0025 | +0.0039 | +0.0261 | +0.0219 | keep |
+| trend re-entry only (first build, incl. mom filter) | +0.0030 | 0.0000 | −0.0014 | −0.0065 | +0.0100 | keep (in combo, mom filter later removed) |
+| scale-in pyramid v1 (dip + EMA + vol-expansion gate) | −0.0025 | 0.0000 | 0.0000 | 0.0000 | −0.0062 | reject |
+| scale-in pyramid v2 (only when position already +3% and dip ≤ half the gain) | never fired in any window | — | — | — | — | reject (dead rule) |
+| re-entry + momentum filter (≥1% 12c rise) | 0.0000 | +0.0025 | −0.0042 | +0.0144 | +0.0110 | reject |
+| re-entry + must beat exit price | +0.0011 | +0.0019 | +0.0061 | +0.0094 | +0.0177 | reject (weaker than vE) |
+
+- **DP lesson, applied honestly.** A per-asset optimal schedule (dynamic
+  programming on the practice candles) reaches 1.15–1.37 per asset with
+  11–19 short legs — but those legs only work in hindsight: they chase
+  0.5–2% swings that the 0.6% round-trip fee eats live. The DP shape that
+  IS transferable is that the payoff concentrates in the final surge
+  (steps 240–287, +5.4–6.5% per asset) after a long flat base, and that
+  RAY is 1.63× as volatile as ETH. v2 takes exactly those two lessons
+  (vol-scaled sizing + fast re-entry into a resuming trend) and nothing
+  else from the DP. No parameter was hill-climbed on the practice window:
+  FAST/SLOW/MOM/TRAIL/BRAKE are unchanged from v1; the only new numbers
+  are the risk-parity formula and the 12-candle re-entry high, both
+  structural, not fitted.
 
 ## Implementation notes
 
