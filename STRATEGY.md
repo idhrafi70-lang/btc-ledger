@@ -31,8 +31,10 @@
    12 candles, buy 40% of total holdings. Buys are sized against the BTC
    left after sibling pending buys, so the three assets share the balance.
 2. **Exit only on a real trend break.** Trailing stop 8% from the peak
-   since entry, or the fast EMA falling back under the slow EMA. No
-   take-profit, no exit on pullbacks — winners run to the end.
+   since entry — anchored at the actual fill price (the next candle's
+   open), not the signal close, so a gap between signal and fill cannot
+   loosen or tighten the stop — or the fast EMA falling back under the
+   slow EMA. No take-profit, no exit on pullbacks — winners run to the end.
 3. **Re-enter after an exit only on a range breakout** (close above the max
    close of the last 48 candles) in an uptrend.
 4. **Portfolio drawdown brake.** If total holdings fall 3% below their

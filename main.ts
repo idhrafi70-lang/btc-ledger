@@ -9,9 +9,12 @@
 //     against the BTC balance left after sibling pending buys, so the three
 //     assets share the balance instead of starving each other.
 //   - Exit on a real trend break only: trailing stop TRAIL from the peak
-//     since entry, or the fast EMA falling back under the slow EMA. No
-//     take-profit and no exit on small pullbacks: the 0.6% round-trip fee
-//     punishes active trading on 15-minute noise (~0.2-0.35% a step).
+//     since entry — anchored at the actual fill price (the next candle's
+//     open), not the signal close, so a gap between signal and fill cannot
+//     loosen or tighten the stop — or the fast EMA falling back under the
+//     slow EMA. No take-profit and no exit on small pullbacks: the 0.6%
+//     round-trip fee punishes active trading on 15-minute noise (~0.2-0.35%
+//     a step).
 //   - Re-enter after an exit only on a range breakout (close above the max
 //     close of the last BO_N candles) in an uptrend.
 //   - Portfolio drawdown brake: if total holdings fall BRAKE below their
@@ -103,6 +106,10 @@ function fill(s: AssetState, open: bigint, t: number): void {
     if (q > 0n) {
       btc -= p.amount;
       s.qty += q;
+      // Anchor the trailing stop at the actual fill price (this candle's
+      // open), not the signal close: the two can differ by a gap, and the
+      // stop is meant to trail the position's real peak.
+      s.peakPos = Math.log(Number(open));
     }
   } else {
     const gross = value(p.amount, open);
