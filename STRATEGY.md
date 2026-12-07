@@ -1,4 +1,4 @@
-# STRATEGY.md — BTC Ledger bot: "surge rider" (v4)
+# STRATEGY.md — BTC Ledger bot: "surge rider" (v5)
 
 ## The game (agent-fun/btc-ledger/v1)
 
@@ -24,173 +24,155 @@
   that is in-sample fitting (a DP schedule for Dec 1–4 cannot transfer to
   Dec 11–14), so it was not chased.
 
-## The bot (v4 — what changed vs v3, and why)
+## The bot (v5 — what changed vs v4, and why)
 
-v4 keeps v3's entries, sizing, re-entry and brake and adds three small,
-independently validated changes (each tested ALONE in Python, v4_test.py,
-then combined; the TypeScript was then verified to reproduce the Python
-scores exactly on all five windows — see Results).
+v4 was a local optimum for the per-asset EMA trend-following family: 10
+ideas + 3 combinations in the v5 round all failed the gate, every tweak
+helping 1–3 windows and hurting practice/rally. v5 therefore changes the
+FAMILY, not the parameters — entry and exit are decided on different
+signals, validated in Python (v6_test.py) before porting:
 
-4. **A1 vol-scaled momentum bar (first entries only).** The 1% 12-candle
-   rise required for a first entry is below noise for the wilder assets,
-   so the bar becomes max(1%, 1 sigma over 12 candles), sigma =
-   sqrt(12) × rolling 24-candle vol of log returns. 1 sigma is a round
-   structural number; the same bar on re-entries was tried and rejected
-   (it cost more in rally than it saved in chop). Effect: practice
-   +0.0002 (RAY's first entry one step later at a better price), the rest
-   identical.
-5. **E3 EMA-flip confirmation.** An EMA-flip exit fires immediately only
-   when the pullback from the peak is already ≥ 1%; otherwise the flip is
-   confirmed one candle later. A flip with almost no price damage is
-   usually EMA noise, not a trend break. The staged ATR stops still fire
-   immediately (E3 only delays the flip exit). Effect: rally +0.0001,
-   wavy +0.0037.
-6. **Q6 re-entry cooldown (4 steps = 1 hour).** After any exit, no
-   re-entry for 4 steps. A re-entry signal that vanishes within an hour
-   was noise, not a resumed trend. Effect: flat +0.0070 — two losing RAY
-   whipsaw round trips (buy 146 → sell 158 at −1.7% plus fees) are
-   skipped outright, because the signal is gone by the time the cooldown
-   lifts. The rest identical.
+1. **BASKET entry signal (first entries).** First entries are gated on
+   the EQUAL-WEIGHT BASKET of the three log-ratio series: basket EMA12 >
+   EMA24 and basket 12-candle rise ≥ max(1%, 1 sigma of the basket),
+   sigma = sqrt(12) × rolling 24-candle stdev of basket log returns.
+   The basket is the mean of the three log closes, one value per
+   completed step (fully-closed steps only — a one-step lag), identical
+   for all three assets within a step. Rationale: the payoff is a COMMON
+   surge (all three ratios rise together); per-asset EMA noise is what
+   caused the RAY churn in flat markets. Averaging three series cuts
+   idiosyncratic noise. The per-asset first-entry momentum rule (v4's
+   A1 vol-scaled bar) is superseded by the basket bar and removed.
+2. **BASKET2 re-entry gate.** Re-entries still need the per-asset trend
+   to re-confirm (uptrend + a new 12-candle high), but additionally the
+   basket must be in an uptrend. Rationale: a re-entry into a lone
+   asset's new high while the common move is down is usually noise.
+   Effect: wavy +0.0152 over basket+noflip — it blocks one losing SOL
+   re-entry (buy 178 → sell 190 at −1.6% + fee) while keeping the good
+   one (buy 208).
+3. **NOFLIP stops-only exits.** The EMA-flip exit is REMOVED entirely.
+   Positions exit only on the staged ATR stops (P3, unchanged from v3)
+   or the 3% portfolio brake. The E3 flip-confirmation goes with it
+   (nothing left to confirm). Rationale, tested both ways: the flip exit
+   does have real value for losers (removing it alone: crash −0.0024,
+   flat −0.0052 — holding losers too long before the wide stop fires),
+   but on top of basket entries it wins on balance, because basket
+   entries are higher-quality: they ride the common move instead of
+   churning. The combination, not either part alone, is what passes.
+4. **Kept from v4, unchanged:** vol-scaled sizing (risk parity, 1/vol,
+   target 120% total, clamped 20–60% per asset), P3 staged ATR stops,
+   3% drawdown brake with peak reset when flat, P5 must-trade failsafe
+   (step 216, 20% of the highest-KER12 asset, once), Q6 4-step
+   re-entry cooldown.
 
-## What v3 tested and rejected (same harness, same gate)
+## Emergent property — read this before submitting
 
-1. **Exits are now dynamic ATR trailing stops (was: fixed 8% trail).**
-   ATR24 is the mean log true range over 24 candles (uses the high/low
-   the protocol sends as information-only fields). The stop level is the
-   highest of the trailing stop and a stage stop set by the position's
-   unrealised gain since its fill price:
-   - gain < 2× ATR: stop at entry − 3× ATR (a wide initial risk stop);
-   - gain ≥ 2× ATR: stop moves to entry + 0.7% (break-even + the fee);
-   - gain ≥ 4× ATR: the trail tightens to min(2× ATR, 4%) below the peak.
-   The 8% trail from the peak remains as the loosest bound, and the
-   EMA-flip exit is retained. Rationale: an 8% drop on ETH/BTC is a
-   structural reversal, while on RAY/BTC it can be single-candle noise —
-   and an 8% trail gives back too much of a large run-up. The multipliers
-   (3×/2×/4× ATR, 0.7% buffer, 4% cap) are round structural numbers, not
-   tuned: no ATR multiplier was swept against the practice score.
-2. **Must-trade failsafe.** If no buy has filled by step 216 (75% of the
-   288-step window), buy 20% — the protocol minimum — of the asset with
-   the highest KER12 (Kaufman Efficiency Ratio over 12 candles), once.
-   The buy goes through the normal pending/fill path and then exits on
-   the normal rules. It never fires on practice or any stress window
-   (v2 already trades everywhere), so it is pure insurance against the
-   zero-trade tail: an entry with no filled trade ranks below every entry
-   that traded and takes no prize even when fewer entries traded than
-   there are prizes. (The review's suggested 1% "dust trade" is
-   impossible: the protocol requires pct 20–100.)
-3. **Entries, sizing, re-entry, brake: unchanged from v2.** Enter on
-   momentum (EMA12 > EMA24 and ≥1% rise over 12 candles) with
-   volatility-scaled sizing (risk parity, 1/vol, target 120% total,
-   clamped 20–60% per asset). Re-enter on trend re-confirmation (uptrend
-   + new 12-candle high). Portfolio drawdown brake at 3% with peak reset
-   when flat.
+The basket signal synchronises entries: all three assets try to buy on
+the same step, the first two in line order (ETH, SOL) take the cash, and
+RAY is starved on the first entry (its ~29% vol-scaled target does not
+fit the cash left after ETH+SOL's pending buys). No rule mentions RAY;
+RAY still trades via re-entries (once cash frees) and via the P5
+failsafe. In practice RAY never trades at all: the whole practice run
+is 2 trades — ETH+SOL bought on the basket signal at step 123, held to
+the forced liquidation. That concentration is the honest risk of this
+version: the edge is ONE common-momentum ride, and in a final window
+without a sustained common move the basket simply stays out (P5 then
+buys 20% of the best-KER asset at step 216, and the entry scores
+whatever that 20% earns). The crash/flat behaviour is the other side of
+the same coin and is genuinely good: in crash the basket stays in a
+downtrend until the end-of-window residual surge, so entries come late
+(steps 216/231–233) instead of buying the downtrend.
 
-## What v3 tested and rejected (same harness, same gate)
+## What v5 tested and rejected (same harness, gate vs v4)
 
-The gate: replace v2 only if practice AND crash/rally/flat/wavy do not
-regress vs v2. Deltas below are vs v2 (practice 1.0494 / crash 1.0013 /
-rally 1.0640 / flat 1.0124 / wavy 1.0630). Note the review assumed a
-384-step window; the real window is 288 steps (competition.yaml), so its
-step numbers were adapted proportionally (lockout 360→264, tighten
-368–380→276–285, failsafe 300→216).
+The gate: replace v4 only if practice AND crash/rally/flat/wavy do not
+regress vs v4 (practice 1.0496 / crash 1.0013 / rally 1.0689 / flat
+1.0194 / wavy 1.0659). Deltas below are vs v4. Round 1 tested each new
+family alone on the v4 base; Round 2 combined the near-missers.
 
 | change | practice | crash | rally | flat | wavy | verdict |
 |---|---|---|---|---|---|---|
-| P1 terminal gating (no new entries step ≥264; trail 8%→1.5% over steps 276–285; flatten losers step ≥285) | 0.0000 | −0.0027 | 0.0000 | −0.0026 | 0.0000 | **reject** — the end-of-window tightening exits positions that then recover; the fee logic is sound but the market does not cooperate |
-| P4 KER12 ≥ 0.40 entry filter (first entry and re-entry) | −0.0053 | 0.0000 | −0.0215 | +0.0088 | +0.0037 | **reject** — helps flat as hoped but far below the +0.018 target, and it screens out exactly the choppy-but-profitable entries that make money in rallies; the whole 0.25–0.55 threshold range hurts rally (−0.023 to −0.044), so the filter is structurally wrong here, not a threshold-tuning issue |
-| P3 ATR staged stops | 0.0000 | 0.0000 | +0.0048 | 0.0000 | 0.0000 | **keep** — no regression anywhere; rally gain is one SOL exit one step earlier near its peak (the tight trail doing its job), and block-bootstrap mean is +0.003 (block 24) / +0.009 (block 72) vs v2 |
-| P5 must-trade failsafe (step 216, 20%) | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **keep** — never fires in validation; free insurance |
-| P1+P4+P3 (+P5) combined | −0.0053 | −0.0027 | −0.0143 | +0.0062 | +0.0037 | **reject** — inherits P1's and P4's regressions |
-
-## What v4 tested and rejected (same harness, gate vs v3)
-
-The gate: replace v3 only if practice AND crash/rally/flat/wavy do not
-regress vs v3 (practice 1.0494 / crash 1.0013 / rally 1.0688 / flat
-1.0124 / wavy 1.0630). Deltas below are vs v3. Round 1 tested each idea
-alone on the v3 base; Round 2 combined the three passers (A1+E3+Q6);
-Round 3 tested four fresh ideas from an independent review (Gemini) on
-top of the v4 candidate. The review's window assumption was corrected
-again: the real window is 288 steps, not 384.
-
-| change | practice | crash | rally | flat | wavy | verdict |
-|---|---|---|---|---|---|---|
-| A1 vol-scaled momentum bar, first entries only (K=1.0) | +0.0002 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **keep** — tiny, principled, no regression |
-| E3 confirm EMA flip only if pullback < 1% | 0.0000 | 0.0000 | +0.0001 | 0.0000 | +0.0037 | **keep** — no regression anywhere |
-| Q6 re-entry cooldown 4 steps | 0.0000 | 0.0000 | 0.0000 | +0.0070 | 0.0000 | **keep** — kills two flat whipsaws, no regression |
-| A1+E3+Q6 combined (**v4**) | +0.0002 | 0.0000 | +0.0001 | +0.0070 | +0.0029 | **keep** — gains add, no interaction loss (wavy is E3's +0.0037 minus a 0.0008 overlap with Q6) |
-| Q3 take-profit: sell 50% at +5% gain | 0.0000 | 0.0000 | −0.0073 | 0.0000 | −0.0154 | **reject** — caps exactly the surge gains the strategy lives on |
-| Q1 cheaper re-entry (exit price + 0.5%) | −0.0019 | −0.0034 | +0.0003 | +0.0066 | 0.0000 | **reject** — re-buys into falling knives; flat gain does not pay for crash/practice losses |
-| Q4 KER sizing tilt (±10 by KER12) | +0.0004 | −0.0039 | +0.0071 | −0.0049 | +0.0013 | **reject** — sizing into "clean" trends helps rally but hurts crash/flat; KER as a sizing signal fails the same way it failed as a filter |
-| Q10 size +10 when 12c momentum ≥ 2% | 0.0000 | −0.0039 | 0.0000 | −0.0045 | 0.0000 | **reject** — strong-signal sizing buys residual bounces, not trends |
-| Q8 flash exit (single candle < −1.5%) | −0.0387 | −0.0090 | −0.0490 | −0.0317 | −0.0336 | **reject decisively** — single-candle drops are noise, not signal; exits on them are pure whipsaw |
-| Q5 correlation-aware sizing (×0.75 when mean corr ≥ 0.70) | +0.0011 | 0.0000 | −0.0034 | 0.0000 | −0.0037 | **reject** — sizing down when assets move together means sizing down in the surge itself |
-| Q9 momentum exit (12c momentum < −1%) | −0.0263 | −0.0166 | −0.0067 | −0.0168 | −0.0072 | **reject decisively** — faster exits are whipsaw exits (same lesson as G1 faster EMAs in the v2 round) |
-| Q2 pullback first entry (within 0.5% of 12c high + 24c mom ≥ 0.5%) | −0.0657 | +0.0002 | −0.0093 | −0.0244 | +0.0019 | **reject decisively** — 25 trades on practice: entering before confirmation is churn, not timing |
-| Q7 Donchian first entry (new 24c high) | 0.0000 | −0.0027 | 0.0000 | +0.0079 | 0.0000 | **reject** — extra confirmation delays entries into the crash window's residual bounces |
-| G1 rotation (sell weakest held, buy flat asset +3% stronger, deployed ≥ 80%) | 0.0000 | 0.0000 | −0.0265 | 0.0000 | −0.0264 | **reject decisively** — sells leaders to chase the "stronger" asset, paying fees and missing the leaders' continuation; the review's +0.008 prediction was wrong |
-| G2 vol-expansion gate (ATR4/ATR12 > 1, first entries) | 0.0000 | −0.0008 | −0.0004 | +0.0074 | −0.0010 | **reject** — flat gain does not pay for small regressions in three windows |
-| G2b vol-expansion gate (first + re-entries) | −0.0013 | −0.0008 | −0.0155 | +0.0074 | −0.0113 | **reject** — much worse on re-entries: it blocks getting back into resumed trends |
-| G3 brake cooldown 8 steps after a 3% brake | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | **reject (untestable, then rejected on bootstrap)** — the brake fires 0 times in all 5 windows; on 30 block resamples where it does fire (148 fires block 24), the freeze is a wash (mean +0.0001 block 24 / +0.0019 block 72, wins only 8/30 and 7/30, worst case −0.032): it misses V-shaped recoveries more often than it avoids secondary dumps |
-| G4 breadth filter (≥ 1 other asset in uptrend for first entry) | −0.0005 | +0.0051 | −0.0005 | +0.0085 | 0.0000 | **reject** — helps crash/flat by blocking lone entries, but delays RAY's solo rally start (entry 46→53) and costs practice/rally; the gate allows no regression anywhere |
+| BASKET basket entry signal | −0.0390 | +0.0081 | −0.0048 | +0.0085 | +0.0043 | **reject** — helps crash/flat/wavy but the basket fires at step 124 on mid-window common drift and the flip exits churn those early entries |
+| BASKET2 basket gates first+re-entry | −0.0146 | +0.0093 | −0.0124 | +0.0030 | +0.0164 | **reject** — same early-entry churn, less of it |
+| BASKETX basket entry + basket exit | −0.0429 | +0.0091 | −0.0364 | +0.0095 | +0.0212 | **reject decisively** — basket-flip exits churn like per-asset flips |
+| LEADER single-asset 100% (strongest momentum) | −0.0162 | −0.0377 | −0.0370 | −0.0706 | −0.0472 | **reject decisively** — concentration always picks RAY, the noisiest asset, at full size |
+| TURTLE Donchian 48c high / 24c low | −0.0406 | −0.0050 | −0.0150 | −0.0163 | +0.0206 | **reject** — 48c-high breakouts fire on noise highs (17 trades practice) |
+| MEANREV Bollinger ±1.5 ATR | −0.0649 | −0.1639 | −0.0307 | −0.0483 | −0.0583 | **reject decisively** — mean reversion sells into the surge and catches falling knives in crash |
+| NOFLIP stops-only exits | +0.0063 | −0.0024 | +0.0106 | −0.0052 | +0.0284 | **near-miss** — improves 3 windows, fails only crash/flat (holding losers too long) |
+| M1c mom6, time-scaled floor 0.5% | −0.0421 | −0.0001 | −0.0030 | +0.0001 | +0.0102 | **reject** — the 0.5% floor over 6c fires on noise (23 trades); the 12c window itself is the smoothing, not just the bar |
+| M1c+L1 losing-reset | −0.0230 | −0.0001 | −0.0027 | +0.0010 | +0.0098 | **reject** — L1 cannot repair M1c's over-entry |
+| REG slope t≥2 entry / slope<0 exit | −0.0863 | −0.0095 | −0.0467 | −0.0431 | −0.0074 | **reject decisively** — 24c slope t-stats fire constantly on autocorrelated noise (29 trades) |
+| NOFLIP+T1 stale exit 24 steps | −0.0066 | −0.0049 | −0.0191 | +0.0004 | −0.0195 | **reject** — T1 exits the ride itself (RAY 46 sold at 101 in practice) |
+| BKTEXIT v4 entries + basket-flip exit | −0.0065 | +0.0007 | −0.0408 | −0.0002 | +0.0048 | **reject** — basket-flip exits churn (13 trades, RAY sold 1 step after buying) |
+| BASKET+NOFLIP | **+0.0083** | **+0.0174** | **+0.0078** | **+0.0118** | **+0.0152** | **keep** — the combination passes everywhere |
+| BASKET2+NOFLIP (**v5**) | **+0.0083** | **+0.0174** | **+0.0078** | **+0.0118** | **+0.0305** | **keep** — dominates BASKET+NOFLIP (equal in 4 windows, better in wavy) |
+| BASKET+T1 / BASKET2+T1 / BASKETX+T1 | −0.0435 / −0.0191 / −0.0450 | +0.0056 / +0.0091 / +0.0067 | −0.0127 / −0.0319 / −0.0401 | +0.0045 / +0.0039 / +0.0055 | +0.0053 / +0.0169 / +0.0082 | **reject** — T1 cannot fix the flip-exit churn in the basket family |
 
 ## Results (exact-integer replay of the ledger rules)
 
-- Practice window: **score 1.0496, final 1.0707 BTC, worst drawdown 1.97%,
-  9 trades** (v3: 1.0494). Kit grade-local, process driver, two runs:
-  **score 1.049554 pBTC both runs, result_sha256 identical,
-  L1 regrade reproduced byte for byte**, 0 rejected decisions, bar met
-  (plus one extra run confirming the same score). TypeScript verified to
-  reproduce the Python screen exactly on all five windows.
+- Practice window: **score 1.0578, final 1.0799 BTC, worst drawdown 2.04%,
+  2 trades** (v4: 1.0496 / 1.0707 / 1.97% / 9 trades). Kit grade-local,
+  process driver, two runs: **score 1.057840336843 pBTC both runs,
+  result_sha256 identical (51e68f14…), L1 regrade reproduced byte for
+  byte**, 0 rejected decisions, bar met. TypeScript verified to reproduce
+  the Python screen exactly on all five windows (score/final/DD/trades
+  identical).
 - Stress tests (same rules, synthetic windows built from practice by
   keeping its noise and changing only the trend shape):
 
-  | window | v4 | v3 | Δ vs v3 | v2 | Δ vs v2 |
-  |---|---|---|---|---|---|
-  | practice | 1.0496 | 1.0494 | +0.0002 | 1.0494 | +0.0002 |
-  | crash (−10% trend) | 1.0013 | 1.0013 | 0.0000 | 1.0013 | 0.0000 |
-  | rally (+10% trend) | 1.0689 | 1.0688 | +0.0001 | 1.0640 | +0.0049 |
-  | flat (detrended) | 1.0194 | 1.0124 | +0.0070 | 1.0124 | +0.0070 |
-  | wavy (two +6% surges) | 1.0659 | 1.0630 | +0.0029 | 1.0630 | +0.0029 |
+  | window | v5 | v4 | Δ vs v4 |
+  |---|---|---|---|---|
+  | practice | 1.0578 (final 1.0799, DD 2.04%, 2 trades) | 1.0496 (1.0707, 1.97%, 9) | +0.0083 |
+  | crash (−10% trend) | 1.0187 (1.0402, 2.07%, 3) | 1.0013 (1.0232, 2.14%, 5) | +0.0174 |
+  | rally (+10% trend) | 1.0767 (1.0955, 1.72%, 4) | 1.0689 (1.0904, 1.97%, 12) | +0.0078 |
+  | flat (detrended) | 1.0312 (1.0524, 2.02%, 3) | 1.0194 (1.0396, 1.94%, 9) | +0.0118 |
+  | wavy (two +6% surges) | 1.0965 (1.1158, 1.73%, 4) | 1.0659 (1.0923, 2.41%, 16) | +0.0305 |
 
-  v4 does not regress vs v3 or v2 anywhere and improves flat, wavy and
-  (slightly) practice and rally.
-- Block-bootstrap (30 resamples, drift 0) vs v3: block 24 mean 0.806 vs
-  0.803 (+0.0035), wins 19/30, min 0.652 vs 0.652; block 72 mean 0.893 vs
-  0.887 (+0.0055), wins 21/30, min 0.778 vs 0.761. The small edge
-  survives resampling on average; the worst case at block 24 is slightly
-  worse (−0.015 paired min). Honest size of the gain: the three kept
-  changes together are worth about +0.003–0.006 on resampled windows and
-  +0.000–0.007 on the five gate windows — a small, principled
-  improvement, not a breakthrough. The final window is unseen and the
-  edge may vanish. The realistic ceiling stays the same: the top
-  practice scores (~1.43) are in-sample schedule fitting and do not
-  transfer.
+  v5 does not regress vs v4 anywhere and improves every window; trade
+  counts fall everywhere (2–4 vs 5–16) because the flip-exit churn is
+  gone. P5 fires in crash and flat (the basket stays out until the
+  end-of-window surge); the brake never fires.
+- Block-bootstrap (30 resamples, paired vs v4, same resamples for both):
+  block 24 mean 0.854 vs v4 0.806 (**paired +0.048**, wins 25/30, paired
+  min −0.047, max +0.136); block 72 mean 0.941 vs 0.893 (**paired
+  +0.048**, wins 26/30, paired min −0.028, max +0.134). The edge is an
+  order of magnitude larger than v4's (+0.003–0.006) and survives
+  resampling on average with a much better worst case at block 72
+  (absolute min 0.845 vs v4 0.778).
 
-## What was tried and rejected (ablation, same harness)
+## Honest size of the gain, and what could still go wrong
 
-Each component was tested alone against v1 before combining:
+- This is a real structural improvement, not a parameter tune: no number
+  was swept against the practice score (1%, 1 sigma, EMA 12/24, 3×/2×/4×
+  ATR, 8% trail, 4-step cooldown are all round/structural and pre-date
+  this round, or were declared in the family definition before testing).
+- The caveat that still applies: all five gate windows are built from the
+  SAME practice candles, so "hold the common ride to the end" is one
+  observation repeated five times, and the block-bootstrap reshuffles the
+  same 288 steps. The final window (Dec 11–14) is unseen. If it has no
+  sustained common move, the basket stays out and P5's 20% is all that
+  trades; if the common move reverses slowly, the P3 trail (min(2×ATR,
+  4%) once the gain is ≥4×ATR) is the only thing that banks it — a slow
+  decay can give back more than a flip exit would have. The expected
+  gain is ~+0.01–0.03 on gate-type windows and ~+0.05 on resampled
+  windows, but the final window can still erase it.
+- The realistic ceiling is unchanged: the top practice scores (~1.43)
+  are in-sample schedule fitting and do not transfer.
 
-| change | practice | crash | rally | flat | wavy | verdict |
-|---|---|---|---|---|---|---|
-| vol sizing only | +0.0013 | +0.0025 | +0.0039 | +0.0261 | +0.0219 | keep |
-| trend re-entry only (first build, incl. mom filter) | +0.0030 | 0.0000 | −0.0014 | −0.0065 | +0.0100 | keep (in combo, mom filter later removed) |
-| scale-in pyramid v1 (dip + EMA + vol-expansion gate) | −0.0025 | 0.0000 | 0.0000 | 0.0000 | −0.0062 | reject |
-| scale-in pyramid v2 (only when position already +3% and dip ≤ half the gain) | never fired in any window | — | — | — | — | reject (dead rule) |
-| re-entry + momentum filter (≥1% 12c rise) | 0.0000 | +0.0025 | −0.0042 | +0.0144 | +0.0110 | reject |
-| re-entry + must beat exit price | +0.0011 | +0.0019 | +0.0061 | +0.0094 | +0.0177 | reject (weaker than vE) |
+## What v3/v4 tested and rejected (same harness, same gate)
 
-- **DP lesson, applied honestly.** A per-asset optimal schedule (dynamic
-  programming on the practice candles) reaches 1.15–1.37 per asset with
-  11–19 short legs — but those legs only work in hindsight: they chase
-  0.5–2% swings that the 0.6% round-trip fee eats live. The DP shape that
-  IS transferable is that the payoff concentrates in the final surge
-  (steps 240–287, +5.4–6.5% per asset) after a long flat base, and that
-  RAY is 1.63× as volatile as ETH. v2 takes exactly those two lessons
-  (vol-scaled sizing + fast re-entry into a resuming trend) and nothing
-  else from the DP. No parameter was hill-climbed on the practice window:
-  FAST/SLOW/MOM/TRAIL/BRAKE are unchanged from v1; the only new numbers
-  are the risk-parity formula and the 12-candle re-entry high, both
-  structural, not fitted.
+Kept in the history because the rejections still bind: P1 terminal
+gating, P4 KER filter, Q3 take-profit 50%, Q1 cheap re-entry, Q4 KER
+sizing, Q10 momentum sizing, Q8 flash exit, Q5 correlation sizing, Q9
+momentum exit, Q2 pullback entry, Q7 Donchian first entry, G1 rotation,
+G2 vol-expansion gate, G3 brake cooldown, G4 breadth filter, W1 winners
+ride, L1 losing-reset (alone), E3b 2-candle flip, Q6b 12-step loss
+cooldown, S1 breakeven at 1×ATR, M1 mom6 (1% floor), D1 24c-high
+re-entry, W1b small-flip winner, V1 inverse-variance sizing, T1 stale
+exit (alone), scale-in pyramids v1/v2 — see V3/V4/V5-VALIDATION reports
+for the numbers. The v5 round adds: basket-family variants without
+noflip, leader concentration, turtle, mean reversion, corrected mom6,
+regression-slope entry, noflip alone, and T1/basket-exit rescues.
 
 ## Implementation notes
 
@@ -204,4 +186,6 @@ Each component was tested alone against v1 before combining:
 - Market context at build time (2026-12-07): BTC crashed to ~$40.8k on
   Dec 5, then bounced to ~$47k on heavy volume — a relief rally inside a
   still-bearish structure. The bot is built for exactly that ambiguity:
-  it rides a continuing rally and steps aside if the bounce fails.
+  it rides a continuing common rally and stays out if the bounce fails
+  (in crash-type windows it enters only at the end, on the residual
+  surge, plus the P5 failsafe).
