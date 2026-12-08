@@ -189,3 +189,38 @@ regression-slope entry, noflip alone, and T1/basket-exit rescues.
   it rides a continuing common rally and stays out if the bounce fails
   (in crash-type windows it enters only at the end, on the residual
   surge, plus the P5 failsafe).
+
+## v12 (2026-12-08) — full deployment + RECONF + KILL2 governance
+
+Three changes on top of v5, validated head-to-head in one harness
+(`v12_test.py`, port-check base = v5 exactly, deterministic x2):
+
+- **BUY_PCT 40 -> 50** (full deployment): risk-parity scale 3x50, so the
+  basket ride is ~100% deployed (ETH ~60 / SOL ~40 in practice) instead
+  of leaving ~10% idle. Alone this was rejected in rounds v9-v11: it
+  wins every structured window but fails paired block-bootstrap
+  (2/10 seed x block combos positive) because bigger entries whipsaw
+  harder in trendless resamples.
+- **RECONF** two-stage re-entry: a re-entry trigger only arms the entry
+  (records the breakout candle's midpoint); the buy fires next candle
+  if the close holds at/above the midpoint with uptrend + basket
+  uptrend, else it cancels into a fresh cooldown.
+- **KILL2** entry governance: after two exits closed at a loss, no new
+  entries for the rest of the window. Winning exits never count, so a
+  clean surge is untouched; in a whipsaw regime the bot stops paying
+  the 0.6% round-trip toll. This is the structural piece that fixes
+  the bootstrap: BIG50+KILL2 and RECONF+BIG50+KILL2 both score 10/10
+  positive bootstrap combos (block 24 mean +0.04..+0.06, block 72
+  +0.006..+0.019) plus 6/6 on held-out seeds 21-23.
+
+Gate vs v5 (all must hold, none regress): practice 1.062094 (+0.004254),
+crash 1.019321 (+0.000648), rally 1.091901 (+0.015155), flat 1.031411
+(+0.000221), wavy 1.111930 (+0.015465); fresh early/late/vshape/double/
+slowrise/dip all positive (+0.0028..+0.0218). Rejected the same round:
+loss-lockout 48 (bootstrap 3/10 with BIG50), trade budget 6 (7/10),
+failed-entry exit at 48 steps (practice -0.021), relative-strength
+rotation (practice -0.020).
+
+Honest risk: if the final window opens with two losing exits and only
+then surges, KILL2 sits in BTC and misses the ride — that is the price
+of the whipsaw insurance, and the bootstrap says it is worth paying.

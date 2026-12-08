@@ -1,4 +1,10 @@
 // BTC Ledger bot: basket momentum entry + patient stops-only exits.
+// v12 (2026-12-08): v5 + full deployment (BUY_PCT 50) + RECONF two-stage
+// re-entry + KILL2 entry governance (stop entering after two losing
+// exits). Validated head-to-head vs v5: practice 1.062094 (+0.004254),
+// crash/rally/flat/wavy and six fresh regime windows all improve or
+// hold, paired block-bootstrap 10/10 seed x block combos positive
+// (held-out seeds 6/6). See STRATEGY.md v12 section.
 //
 // Strategy ("surge rider", v5), chosen by backtesting on the practice
 // window (2026-12-01..04) and stress-tested on synthetic crash / rally /
@@ -98,7 +104,7 @@ const SLOW_N = 24; // slow EMA span (candles)
 const MOM_N = 12; // momentum lookback (candles) for the basket signal
 const MOM_MIN = 0.01; // min 12-candle rise of the basket to enter (1%)
 const RE_N = 12; // re-entry: new high over the last RE_N candles
-const BUY_PCT = 40; // reference entry size (vol-scaled per asset, see targetPct)
+const BUY_PCT = 50; // v12: reference entry size (vol-scaled, see targetPct) — full deployment
 const TRAIL = 0.08; // trailing stop from peak since entry (8%), P3 fallback
 const ATR_N = 24; // ATR lookback (candles) for the staged P3 stops
 const P5_STEP = 216; // must-trade failsafe step (75% of the 288-step window)
@@ -125,11 +131,13 @@ interface AssetState {
   entryLp: number; // log price at the fill that opened the position
   entered: boolean; // has ever entered (re-entry then needs trend re-confirmation)
   exitStep: number; // Q6 (v4): step of the last exit (re-entry blocked +4)
+  reconfStep: number; // v12 RECONF: step of a pending re-entry trigger (-1 none)
+  reconfMid: number; // v12 RECONF: midpoint log price of the breakout candle
 }
 
 const state = new Map<Asset, AssetState>();
 for (const a of ASSETS) {
-  state.set(a, { qty: 0n, latest: 0n, pending: null, hist: [], histH: [], histL: [], peakPos: 0, entryLp: 0, entered: false, exitStep: -100 });
+  state.set(a, { qty: 0n, latest: 0n, pending: null, hist: [], histH: [], histL: [], peakPos: 0, entryLp: 0, entered: false, exitStep: -100, reconfStep: -1, reconfMid: 0 });
 }
 let btc = PBTC;
 let peakEq = PBTC;
@@ -138,6 +146,7 @@ let step = -1;
 let lastT: number | null = null;
 let filledBuys = 0; // filled buy orders so far (P5 failsafe guard)
 let p5Fired = false; // the P5 failsafe buy may only fire once
+let losingExits = 0; // v12 KILL2: exits closed at a loss so far
 // BASKET (v5): log mean of the three ratios, one value per completed step.
 // Appended once per step (on the first line of the new step), so the basket
 // uses fully-closed steps only (one-step lag) and is identical for all
@@ -288,6 +297,12 @@ function sell(a: Asset, s: AssetState, t: number): string {
   return '{"action":"sell","pct":100}\n';
 }
 
+/** Record an exit: Q6 cooldown start + v12 KILL2 losing-exit count. */
+function markExit(s: AssetState, lp: number): void {
+  if (s.qty > 0n && lp - s.entryLp <= 0) losingExits++;
+  s.exitStep = step;
+}
+
 function decide(line: string): string {
   let c: { asset?: unknown; t?: unknown; open?: unknown; high?: unknown; low?: unknown; close?: unknown };
   try {
@@ -341,14 +356,14 @@ function decide(line: string): string {
   if (step >= coolUntil && Number(e) < Number(peakEq) * (1 - BRAKE)) {
     if (s.qty > 0n) {
       coolUntil = step + COOL;
-      s.exitStep = step; // Q6: the exit starts the re-entry cooldown
+      markExit(s, lp);
       return sell(a, s, tt);
     }
     peakEq = e;
   }
   if (step < coolUntil) {
     if (s.qty > 0n) {
-      s.exitStep = step;
+      markExit(s, lp);
       return sell(a, s, tt);
     }
     return HOLD;
@@ -382,7 +397,7 @@ function decide(line: string): string {
       }
     }
     if (lp < stop) {
-      s.exitStep = step; // Q6: the exit starts the re-entry cooldown
+      markExit(s, lp);
       return sell(a, s, tt);
     }
     return HOLD;
@@ -424,6 +439,14 @@ function decide(line: string): string {
   // signal that vanishes within an hour was noise, not a resumed trend.
   if (step < s.exitStep + 4) return HOLD;
 
+  // v12 KILL2 (entry governance): after two exits closed at a loss, the
+  // market has told this bot twice that its entries are being whipsawed;
+  // no new entries for the rest of the window — sit in BTC. Winning
+  // exits never count, so a clean surge ride is untouched. In paired
+  // block-bootstrap this is what turns full deployment (BUY_PCT 50)
+  // from majority-negative to 10/10 positive mean diffs vs v5.
+  if (losingExits >= 2) return HOLD;
+
   // Flat: BASKET (v5) first entry needs the basket signal (common
   // momentum), not the asset's own EMA/momentum; re-entry needs the
   // per-asset trend to re-confirm (uptrend + a new RE_N-candle high)
@@ -434,8 +457,26 @@ function decide(line: string): string {
     if (basketSignal()) return buy(a, s, tt, lp, targetPct(a));
     return HOLD;
   }
+  // v12 RECONF: two-stage re-entry. A re-entry trigger (uptrend + new
+  // RE_N high + basket uptrend) only ARMS the entry, recording the
+  // breakout candle's midpoint; the buy happens on the NEXT candle if
+  // its close holds at or above that midpoint (retest-and-hold), else
+  // the trigger is cancelled and a fresh Q6 cooldown starts. Filters
+  // one-candle false breakouts without demanding a peak reclaim.
+  if (s.reconfStep >= 0) {
+    const t0 = s.reconfStep;
+    const mid = s.reconfMid;
+    s.reconfStep = -1;
+    if (step === t0 + 1 && lp >= mid && uptrend && basketUptrend()) {
+      return buy(a, s, tt, lp, targetPct(a));
+    }
+    s.exitStep = step;
+    return HOLD;
+  }
   if (xs.length > RE_N && uptrend && basketUptrend() && lp >= Math.max(...xs.slice(-RE_N - 1, -1))) {
-    return buy(a, s, tt, lp, targetPct(a));
+    s.reconfStep = step;
+    s.reconfMid = (s.histH[s.histH.length - 1]! + s.histL[s.histL.length - 1]!) / 2;
+    return HOLD;
   }
   return HOLD;
 }
