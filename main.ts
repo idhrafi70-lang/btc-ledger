@@ -1,4 +1,10 @@
 // BTC Ledger bot: basket momentum entry + patient stops-only exits.
+// v13 (2026-12-08): v12 with KILL1 (stop entering after ONE losing exit)
+// + PARTIAL6 (sell half once at gain >= 6xATR, rest rides the trail).
+// Validated head-to-head vs v12: practice ties 1.062094 (neither piece
+// fires on the clean practice ride), rally/wavy and four fresh windows
+// improve, nothing regresses, paired block-bootstrap vs v12 10/10
+// positive (mean +0.010..+0.031), held-out seeds 6/6. See STRATEGY.md.
 // v12 (2026-12-08): v5 + full deployment (BUY_PCT 50) + RECONF two-stage
 // re-entry + KILL2 entry governance (stop entering after two losing
 // exits). Validated head-to-head vs v5: practice 1.062094 (+0.004254),
@@ -133,11 +139,12 @@ interface AssetState {
   exitStep: number; // Q6 (v4): step of the last exit (re-entry blocked +4)
   reconfStep: number; // v12 RECONF: step of a pending re-entry trigger (-1 none)
   reconfMid: number; // v12 RECONF: midpoint log price of the breakout candle
+  halfTaken: boolean; // v13 PARTIAL6: half already sold at gain >= 6xATR
 }
 
 const state = new Map<Asset, AssetState>();
 for (const a of ASSETS) {
-  state.set(a, { qty: 0n, latest: 0n, pending: null, hist: [], histH: [], histL: [], peakPos: 0, entryLp: 0, entered: false, exitStep: -100, reconfStep: -1, reconfMid: 0 });
+  state.set(a, { qty: 0n, latest: 0n, pending: null, hist: [], histH: [], histL: [], peakPos: 0, entryLp: 0, entered: false, exitStep: -100, reconfStep: -1, reconfMid: 0, halfTaken: false });
 }
 let btc = PBTC;
 let peakEq = PBTC;
@@ -146,7 +153,7 @@ let step = -1;
 let lastT: number | null = null;
 let filledBuys = 0; // filled buy orders so far (P5 failsafe guard)
 let p5Fired = false; // the P5 failsafe buy may only fire once
-let losingExits = 0; // v12 KILL2: exits closed at a loss so far
+let losingExits = 0; // v13 KILL1: exits closed at a loss so far
 // BASKET (v5): log mean of the three ratios, one value per completed step.
 // Appended once per step (on the first line of the new step), so the basket
 // uses fully-closed steps only (one-step lag) and is identical for all
@@ -265,12 +272,14 @@ function fill(s: AssetState, open: bigint, t: number): void {
       // stop is meant to trail the position's real peak.
       s.peakPos = Math.log(Number(open));
       s.entryLp = Math.log(Number(open));
+      s.halfTaken = false; // v13 PARTIAL6: fresh position may take its half
       filledBuys++;
     }
   } else {
     const gross = value(p.amount, open);
     btc += afterFee(gross);
     s.qty -= p.amount;
+    if (s.qty === 0n) s.halfTaken = false;
   }
 }
 
@@ -400,6 +409,21 @@ function decide(line: string): string {
       markExit(s, lp);
       return sell(a, s, tt);
     }
+    // v13 PARTIAL6: sell HALF once at gain >= 6xATR; the rest rides
+    // the P3 trail. Position stays open: no markExit, no cooldown.
+    // Protocol math: sell pct = equity-share of half the position;
+    // skip if the protocol cannot express it (pct < 20).
+    if (!s.halfTaken && atr > 0 && gain >= 6 * atr) {
+      const pv = value(s.qty, s.latest);
+      const pct = Number((50n * pv) / e);
+      if (pct >= 20) {
+        s.halfTaken = true;
+        const want = (e * BigInt(pct)) / 100n;
+        const q = (want * PBTC) / s.latest;
+        s.pending = { side: 'sell', amount: q < s.qty ? q : s.qty, t: tt };
+        return `{"action":"sell","pct":${pct}}\n`;
+      }
+    }
     return HOLD;
   }
 
@@ -439,13 +463,14 @@ function decide(line: string): string {
   // signal that vanishes within an hour was noise, not a resumed trend.
   if (step < s.exitStep + 4) return HOLD;
 
-  // v12 KILL2 (entry governance): after two exits closed at a loss, the
-  // market has told this bot twice that its entries are being whipsawed;
-  // no new entries for the rest of the window — sit in BTC. Winning
-  // exits never count, so a clean surge ride is untouched. In paired
-  // block-bootstrap this is what turns full deployment (BUY_PCT 50)
-  // from majority-negative to 10/10 positive mean diffs vs v5.
-  if (losingExits >= 2) return HOLD;
+  // v13 KILL1 (entry governance, tightened from v12 KILL2): after ONE
+  // exit closed at a loss, the market has told this bot its entries are
+  // being whipsawed; no new entries for the rest of the window — sit
+  // in BTC. Winning exits never count, so a clean surge ride is
+  // untouched. Paired block-bootstrap vs v12: 10/10 positive mean
+  // diffs (+0.010..+0.031 with PARTIAL6), held-out seeds 6/6; KILL3
+  // (looser) was 0/10, so the first losing exit is the informative one.
+  if (losingExits >= 1) return HOLD;
 
   // Flat: BASKET (v5) first entry needs the basket signal (common
   // momentum), not the asset's own EMA/momentum; re-entry needs the

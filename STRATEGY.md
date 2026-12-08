@@ -224,3 +224,37 @@ rotation (practice -0.020).
 Honest risk: if the final window opens with two losing exits and only
 then surges, KILL2 sits in BTC and misses the ride — that is the price
 of the whipsaw insurance, and the bootstrap says it is worth paying.
+
+## v13 (2026-12-08) — KILL1 + PARTIAL6
+
+Two changes on top of v12, validated head-to-head in one harness
+(`v13_test.py`, 34 candidates declared across three rounds, port-check
+base = v12 exactly, deterministic x2):
+
+- **KILL1**: entry governance tightened — after ONE losing exit, no new
+  entries for the rest of the window (v12 waited for two). KILL3 was
+  0/10 in paired bootstrap vs v12 and KILLRESET/BUDGET6/LOSSLOCK48
+  added nothing, so the first losing exit is the informative whipsaw
+  signal; waiting for a second just pays the toll again.
+- **PARTIAL6**: sell half the position once at gain >= 6xATR, the rest
+  rides the P3 trail (position stays open, no exit mark). PARTIAL4/5/7/8
+  all regressed some window; 6xATR is where the take-half only fires
+  on extended rides that later give back (rally +0.0008, wavy +0.0065).
+
+Gate vs v12: practice ties 1.062094 (neither piece fires on the clean
+practice ride — ETH+SOL entered step 124, held to the end), crash/flat
+tie, rally 1.092731 (+0.000830), wavy 1.118422 (+0.006492); fresh
+early/late/double/dip improve (+0.0010..+0.0044), vshape/slowrise tie.
+Nothing regresses in any of the 11 windows. Paired block-bootstrap vs
+v12: 10/10 seed x block combos positive (block 24 mean +0.012..+0.031,
+block 72 +0.010..+0.018), held-out seeds 21-23 6/6. KILL1 alone is
+also 10/10 + 6/6; PARTIAL6 widens the margins and adds the structured
+window gains. Rejected: recycle, giveback, solo, alloc, squeeze,
+rotate-family, topup216, BIG55/BIG60 (practice deployment already
+saturated: ETH capped 60 + SOL takes the remaining cash).
+
+Honest risk: KILL1 is stricter insurance — one early losing exit and
+the bot sits in BTC even if the surge comes later. The bootstrap and
+fresh windows say the toll saved outweighs the rides missed; the
+practice board will not move (score unchanged), this is purely a
+final-window expected-value improvement.
